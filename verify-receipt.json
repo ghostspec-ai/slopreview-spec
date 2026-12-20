@@ -1,0 +1,112 @@
+{
+  "receipt_sha256": "74f88c860526269b3044898cea75ee3eb00e4b7e0474531fa8028ba025f0d255",
+  "evidence_tier": "ci_reverified",
+  "verified_at": "2026-12-20T10:34:17Z",
+  "verifier_cli_version": "0.1.0",
+  "public_url": "https://ghostspec.ai/benchmarks/receipts/74f88c860526269b3044898cea75ee3eb00e4b7e0474531fa8028ba025f0d255.json",
+  "verify_output": {
+    "status": "PASS",
+    "spec_id": "slopreview",
+    "schema_version": "0.1",
+    "spec_sha256": "c9003bde053803c4f8ae07da5d6ac55e46e9865761958723aa0551184f8adc61",
+    "trace_sha256": "38279a6571141d19d28c114a1e2513fadace6724a5bee2bdcd99996f9dd08c66",
+    "adapter": "slopreview-live-localhost-http/0.1",
+    "resolved_adaptation_choices": {
+      "client": "terminal",
+      "storage": "sqlite"
+    },
+    "active_count": 9,
+    "passed_count": 9,
+    "failed_count": 0,
+    "skipped_by_choice": [
+      {
+        "id": "F-10",
+        "reason": "applies_when client=='web' (selected: 'terminal')"
+      }
+    ],
+    "results": [
+      {
+        "id": "F-1",
+        "kind": "sequence",
+        "evidence": "original_run",
+        "status": "PASS",
+        "checks_passed": 3,
+        "negatives_checked": 2,
+        "errors": []
+      },
+      {
+        "id": "F-2",
+        "kind": "sequence",
+        "evidence": "original_run",
+        "status": "PASS",
+        "checks_passed": 3,
+        "negatives_checked": 2,
+        "errors": []
+      },
+      {
+        "id": "F-3",
+        "kind": "sequence",
+        "evidence": "original_run",
+        "status": "PASS",
+        "checks_passed": 5,
+        "negatives_checked": 2,
+        "errors": []
+      },
+      {
+        "id": "F-4",
+        "kind": "sequence",
+        "evidence": "original_run",
+        "status": "PASS",
+        "checks_passed": 6,
+        "negatives_checked": 2,
+        "errors": []
+      },
+      {
+        "id": "F-5",
+        "kind": "sequence",
+        "evidence": "original_run",
+        "status": "PASS",
+        "checks_passed": 6,
+        "negatives_checked": 2,
+        "errors": []
+      },
+      {
+        "id": "F-6",
+        "kind": "sequence",
+        "evidence": "original_run",
+        "status": "PASS",
+        "checks_passed": 21,
+        "negatives_checked": 2,
+        "errors": []
+      },
+      {
+        "id": "F-7",
+        "kind": "sequence",
+        "evidence": "original_run",
+        "status": "PASS",
+        "checks_passed": 16,
+        "negatives_checked": 3,
+        "errors": []
+      },
+      {
+        "id": "F-8",
+        "kind": "sequence",
+        "evidence": "original_run",
+        "status": "PASS",
+        "checks_passed": 9,
+        "negatives_checked": 1,
+        "errors": []
+      },
+      {
+        "id": "F-9",
+        "kind": "single_call",
+        "evidence": "contract_derived",
+        "status": "PASS",
+        "checks_passed": 1,
+        "negatives_checked": 0,
+        "prose_negatives_manual": 1,
+        "errors": []
+      }
+    ]
+  }
+}

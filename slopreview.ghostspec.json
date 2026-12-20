@@ -1,0 +1,633 @@
+{
+  "schema_version": "0.1",
+  "id": "slopreview",
+  "title": "SlopReview",
+  "summary": "Turn anchored comments and proposed edits on a versioned Markdown draft into a revision brief for its next author.",
+  "license": "CC0-1.0",
+  "support_policy": "none",
+  "intent": {
+    "problem": "Document feedback loses its context when the reviewed text changes before handoff.",
+    "target_user": "A single reviewer working through an inbox of generated drafts.",
+    "outcomes": [
+      "Capture feedback against the displayed revision hash without mutating stored text.",
+      "Hand the author a revision brief while preserving concurrent edits via a queued conflict copy."
+    ],
+    "non_goals": [
+      "Native tablet distribution",
+      "Production infrastructure provisioning",
+      "Applying proposed edits automatically"
+    ]
+  },
+  "manifest": {
+    "external_domains": [],
+    "local_services": [
+      {
+        "id": "local_model",
+        "protocol": "http",
+        "purpose": "Optional loopback model sidecar for revision briefs and chips; falls back deterministically when unavailable."
+      }
+    ],
+    "reference_packages": [],
+    "app_runtime_requirements": {
+      "filesystem": "app_data_dir",
+      "network": "loopback_only",
+      "subprocess": false,
+      "local_server": true
+    },
+    "env_vars": [
+      {
+        "name": "REVIEW_API_TOKEN",
+        "purpose": "Constant-time bearer credential for the local review service",
+        "secret": true,
+        "required": true
+      }
+    ]
+  },
+  "workflow": {
+    "user_stories": [
+      {
+        "id": "US-1",
+        "actor": "Reviewer",
+        "action": "Open a queued draft and start a review",
+        "outcome": "A session records the displayed content hash and rejects stale revisions with HTTP 409."
+      },
+      {
+        "id": "US-2",
+        "actor": "Reviewer",
+        "action": "Capture an exact quote with a note or replacement",
+        "outcome": "Edits remain proposals, are idempotent by UUID, and never overwrite stored Markdown."
+      },
+      {
+        "id": "US-3",
+        "actor": "Reviewer",
+        "action": "Finalize after another writer changes the draft",
+        "outcome": "An atomic transaction preserves the newer original text and queues a separate conflict copy."
+      }
+    ],
+    "data_model": [
+      {
+        "entity": "Document",
+        "fields": [
+          { "name": "id", "type": "UUID", "invariants": "Stable ASCII UUID" },
+          { "name": "current_markdown", "type": "text", "invariants": "Exact UTF-8 bytes preserved without normalization" },
+          { "name": "version_hash", "type": "digest", "invariants": "Lowercase SHA-256 hex digest of UTF-8 bytes" },
+          { "name": "source", "type": "string", "invariants": "Origin label or conflict-copy" }
+        ]
+      },
+      {
+        "entity": "Session",
+        "fields": [
+          { "name": "id", "type": "UUID" },
+          { "name": "document_id", "type": "UUID" },
+          { "name": "base_version_hash", "type": "digest" },
+          { "name": "status", "type": "open or finalized" }
+        ]
+      },
+      {
+        "entity": "Anchor",
+        "fields": [
+          { "name": "start_offset", "type": "nonnegative integer" },
+          { "name": "end_offset", "type": "nonnegative integer" },
+          { "name": "exact_quote", "type": "text" },
+          { "name": "prefix", "type": "optional text" },
+          { "name": "suffix", "type": "optional text" }
+        ]
+      }
+    ],
+    "ui_or_interface": {
+      "slot": "client",
+      "variants": [
+        {
+          "option": "terminal",
+          "interface": {
+            "kind": "cli",
+            "views_or_commands": [
+              {
+                "name": "GET /v1/health",
+                "purpose": "Public readiness check without credentials",
+                "inputs": "No body",
+                "outputs": "200 with ok, database readiness, and correlation id"
+              },
+              {
+                "name": "POST /v1/documents & GET /v1/documents/{id}",
+                "purpose": "Create/update draft preserving exact UTF-8 bytes and read current revision",
+                "inputs": "Optional UUID, title, source, metadata; required nonempty markdown",
+                "outputs": "201/200 with id, current_markdown, and lowercase SHA-256 version_hash"
+              },
+              {
+                "name": "GET /v1/inbox",
+                "purpose": "List queued drafts in priority then arrival order",
+                "inputs": "Bearer token; optional limit clamped to 1..100 (default 20)",
+                "outputs": "200 with items array and count"
+              },
+              {
+                "name": "POST /v1/review-sessions (+ /annotations, /edits, /finalize)",
+                "purpose": "Start hash-pinned review session, upsert anchored feedback by UUID, and finalize atomically",
+                "inputs": "document_id, base_version_hash, anchored notes/edits",
+                "outputs": "201/200 session or brief with nullable conflict_copy_document_id; 409 on stale hash or repeat finalize"
+              },
+              {
+                "name": "slopreview-cli (terminal client)",
+                "purpose": "Localhost-only terminal review workflow wrapping the HTTP API",
+                "inputs": "Loopback base URL, REVIEW_API_TOKEN, and review commands",
+                "outputs": "Formatted inbox, conflict warnings, and revision briefs with proxies and redirects disabled"
+              }
+            ]
+          }
+        },
+        {
+          "option": "web",
+          "interface": {
+            "kind": "web",
+            "views_or_commands": [
+              {
+                "name": "GET /v1/health & /v1/* REST API",
+                "purpose": "Same authenticated local HTTP review API for browser client",
+                "inputs": "JSON payloads with constant-time Bearer REVIEW_API_TOKEN",
+                "outputs": "JSON documents, sessions, annotations, edits, and revision briefs"
+              },
+              {
+                "name": "Local Web Review Workspace",
+                "purpose": "Browser inbox, quote highlighter, chip selector, and finalize brief view bound to localhost",
+                "inputs": "Session token, draft selection, and review actions",
+                "outputs": "Inline stale-hash banner and final revision brief without mutating draft text"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "gotchas": [
+    {
+      "id": "G-1",
+      "surface": "Version hash check & concurrent finalize",
+      "symptom": "A replaced draft invalidates review anchors or gets overwritten when finalizing a stale session.",
+      "root_cause": "Anchor offsets belong to a specific byte revision; overwriting on finalize clobbers newer edits.",
+      "rule": "Reject stale session creation with HTTP 409 including expected and provided hashes. On finalize after concurrent drift, keep the newer draft on the original document, dequeue original, and atomically enqueue a separate conflict-copy document.",
+      "manifest_refs": ["env:REVIEW_API_TOKEN"]
+    },
+    {
+      "id": "G-2",
+      "surface": "Loopback model provider fallback",
+      "symptom": "A successful transport response from the local model sidecar may contain empty or unusable structured output.",
+      "root_cause": "Local model envelopes and completion formats vary across runtimes.",
+      "rule": "When local_model yields empty or unusable structured content, fall back deterministically by deriving brief instructions from captured edits and suggestions from scoped presets. Surface real upstream auth failure distinctly.",
+      "manifest_refs": ["service:local_model"]
+    },
+    {
+      "id": "G-3",
+      "surface": "Client replay & duplicate finalization",
+      "symptom": "Retrying a write duplicates feedback or generates multiple revision briefs for one session.",
+      "root_cause": "Non-transactional writes and non-idempotent inserts double-apply retried client requests.",
+      "rule": "Upsert annotations and edits by stable client UUID and guard finalization inside a single atomic transaction so concurrent or repeated finalize calls return HTTP 409.",
+      "manifest_refs": []
+    }
+  ],
+  "security_invariants": [
+    "Require constant-time REVIEW_API_TOKEN bearer verification on every route except exact GET /v1/health.",
+    "Never log credentials or expose provider credentials in responses or error bodies.",
+    "Bind HTTP server strictly to loopback and reject non-loopback endpoints, HTTP redirects, and environment proxies in the local client.",
+    "Preserve exact UTF-8 draft bytes on edits and finalization without applying proposed replacements automatically."
+  ],
+  "adaptation_slots": [
+    {
+      "id": "client",
+      "question": "Which review client should be built?",
+      "options": ["terminal", "web"],
+      "default": "terminal",
+      "allow_custom": false,
+      "affects": "workflow.ui_or_interface and client-specific acceptance fixtures"
+    },
+    {
+      "id": "storage",
+      "question": "Which local storage should hold review state?",
+      "options": ["sqlite", "json_file"],
+      "default": "sqlite",
+      "allow_custom": false,
+      "affects": "Local persistence backend while preserving atomic finalize semantics"
+    }
+  ],
+  "acceptance_fixtures": [
+    {
+      "id": "F-1",
+      "scenario": "Public readiness endpoint responds 200 without credentials and makes zero local_model calls",
+      "evidence": "original_run",
+      "reset": "fresh",
+      "steps": [
+        {
+          "op": "get_health",
+          "input": { "authenticated": false },
+          "expect": [
+            { "at": ["status"], "equals": 200 },
+            { "at": ["body", "ok"], "equals": true }
+          ]
+        }
+      ],
+      "must_not_happen": [
+        { "step": 1, "parent": ["body"], "absent_key": "error" },
+        { "calls_to": { "service": "local_model" }, "count": 0 }
+      ]
+    },
+    {
+      "id": "F-2",
+      "scenario": "Unauthenticated inbox request is rejected with 401 and returns no items",
+      "evidence": "original_run",
+      "reset": "fresh",
+      "steps": [
+        {
+          "op": "get_inbox",
+          "input": { "authenticated": false },
+          "expect": [
+            { "at": ["status"], "equals": 401 },
+            { "at": ["body", "error"], "equals": "Unauthorized" }
+          ]
+        }
+      ],
+      "must_not_happen": [
+        { "step": 1, "parent": ["body"], "absent_key": "items" },
+        { "calls_to": { "service": "local_model" }, "count": 0 }
+      ]
+    },
+    {
+      "id": "F-3",
+      "scenario": "Empty draft is rejected with 400 and leaves inbox count at zero",
+      "evidence": "original_run",
+      "reset": "fresh",
+      "steps": [
+        {
+          "op": "create_document",
+          "input": { "markdown": "" },
+          "expect": [
+            { "at": ["status"], "equals": 400 }
+          ]
+        },
+        {
+          "op": "get_inbox",
+          "input": { "authenticated": true },
+          "expect": [
+            { "at": ["status"], "equals": 200 },
+            { "at": ["body", "count"], "equals": 0 }
+          ]
+        }
+      ],
+      "must_not_happen": [
+        { "step": 1, "parent": ["body"], "absent_key": "id" },
+        { "calls_to": { "service": "local_model" }, "count": 0 }
+      ]
+    },
+    {
+      "id": "F-4",
+      "scenario": "Read back exact UTF-8 draft bytes and SHA-256 digest without normalization",
+      "evidence": "original_run",
+      "reset": "fresh",
+      "steps": [
+        {
+          "op": "create_document",
+          "input": { "markdown": "Quiet draft", "source": "https://draft.example.com" },
+          "bind": [
+            { "as": "doc_id", "at": ["body", "id"] }
+          ],
+          "expect": [
+            { "at": ["status"], "equals": 201 }
+          ]
+        },
+        {
+          "op": "get_document",
+          "input": {},
+          "inject": [
+            { "key": "document_id", "from": "doc_id" }
+          ],
+          "expect": [
+            { "at": ["status"], "equals": 200 },
+            { "at": ["body", "current_markdown"], "equals": "Quiet draft" },
+            { "at": ["body", "version_hash"], "equals": "bd1fbdadd0891bad1b04038476d5b1396b25d5dec7603de99dbde2604e9fb3ac" }
+          ]
+        }
+      ],
+      "must_not_happen": [
+        { "step": 2, "at": ["body", "current_markdown"], "differs_from": "Quiet draft\n" },
+        { "step": 2, "parent": ["body"], "absent_key": "error" }
+      ]
+    },
+    {
+      "id": "F-5",
+      "scenario": "Starting a review session against a stale version hash returns 409 with expected and provided digests",
+      "evidence": "original_run",
+      "reset": "fresh",
+      "steps": [
+        {
+          "op": "create_document",
+          "input": { "markdown": "Quiet draft", "source": "https://draft.example.com" },
+          "bind": [
+            { "as": "doc_id", "at": ["body", "id"] }
+          ],
+          "expect": [
+            { "at": ["status"], "equals": 201 }
+          ]
+        },
+        {
+          "op": "start_session",
+          "input": { "base_version_hash": "outdated" },
+          "inject": [
+            { "key": "document_id", "from": "doc_id" }
+          ],
+          "expect": [
+            { "at": ["status"], "equals": 409 },
+            { "at": ["body", "expected"], "equals": "bd1fbdadd0891bad1b04038476d5b1396b25d5dec7603de99dbde2604e9fb3ac" },
+            { "at": ["body", "provided"], "equals": "outdated" }
+          ]
+        }
+      ],
+      "must_not_happen": [
+        { "step": 2, "parent": ["body"], "absent_key": "id" },
+        { "calls_to": { "service": "local_model" }, "count": 0 }
+      ]
+    },
+    {
+      "id": "F-6",
+      "scenario": "Anchored feedback and replacement produce a fallback revision brief while keeping stored draft intact",
+      "evidence": "original_run",
+      "reset": "fresh",
+      "mocks": [
+        { "target": { "service": "local_model" }, "replies": [{ "content": "" }] }
+      ],
+      "steps": [
+        {
+          "op": "create_document",
+          "input": { "markdown": "Quiet draft", "source": "https://draft.example.com" },
+          "bind": [
+            { "as": "doc_id", "at": ["body", "id"] },
+            { "as": "vhash", "at": ["body", "version_hash"] }
+          ],
+          "expect": [
+            { "at": ["status"], "equals": 201 }
+          ]
+        },
+        {
+          "op": "start_session",
+          "input": {},
+          "inject": [
+            { "key": "document_id", "from": "doc_id" },
+            { "key": "base_version_hash", "from": "vhash" }
+          ],
+          "bind": [
+            { "as": "session_id", "at": ["body", "id"] }
+          ],
+          "expect": [
+            { "at": ["status"], "equals": 201 }
+          ]
+        },
+        {
+          "op": "add_annotations",
+          "input": {
+            "annotations": [
+              {
+                "anchor": { "start_offset": 0, "end_offset": 5, "exact_quote": "Quiet" },
+                "type": "freeform",
+                "comment_text": "More detail"
+              }
+            ]
+          },
+          "inject": [
+            { "key": "session_id", "from": "session_id" }
+          ],
+          "expect": [
+            { "at": ["status"], "equals": 200 }
+          ]
+        },
+        {
+          "op": "add_edits",
+          "input": {
+            "edits": [
+              {
+                "anchor": { "start_offset": 0, "end_offset": 5, "exact_quote": "Quiet" },
+                "replacement_text": "Clear",
+                "priority": "high",
+                "rationale": "Clarity"
+              }
+            ]
+          },
+          "inject": [
+            { "key": "session_id", "from": "session_id" }
+          ],
+          "expect": [
+            { "at": ["status"], "equals": 200 }
+          ]
+        },
+        {
+          "op": "finalize_session",
+          "input": {},
+          "inject": [
+            { "key": "session_id", "from": "session_id" }
+          ],
+          "expect": [
+            { "at": ["status"], "equals": 200 },
+            { "at": ["body", "source"], "equals": "fallback" },
+            { "at": ["body", "conflict_copy_document_id"], "equals": null },
+            { "at": ["body", "brief", "instructions", 0, "anchor_quote"], "equals": "Quiet" },
+            { "at": ["body", "brief", "instructions", 0, "action"], "equals": "rewrite" },
+            { "at": ["body", "brief", "instructions", 0, "target_text"], "equals": "Clear" },
+            { "at": ["body", "brief", "instructions", 0, "priority"], "equals": "high" },
+            { "at": ["body", "brief", "instructions", 0, "rationale"], "equals": "Clarity" }
+          ]
+        },
+        {
+          "op": "get_document",
+          "input": {},
+          "inject": [
+            { "key": "document_id", "from": "doc_id" }
+          ],
+          "expect": [
+            { "at": ["status"], "equals": 200 },
+            { "at": ["body", "current_markdown"], "equals": "Quiet draft" }
+          ]
+        }
+      ],
+      "must_not_happen": [
+        { "step": 6, "at": ["body", "current_markdown"], "differs_from": "Clear draft" },
+        { "step": 5, "parent": ["body"], "absent_key": "error" }
+      ]
+    },
+    {
+      "id": "F-7",
+      "scenario": "Concurrent writer edit during open review survives finalize and queues a readable conflict copy",
+      "evidence": "original_run",
+      "reset": "fresh",
+      "mocks": [
+        { "target": { "service": "local_model" }, "replies": [{ "content": "" }] }
+      ],
+      "steps": [
+        {
+          "op": "create_document",
+          "input": { "markdown": "Quiet draft", "source": "https://draft.example.com" },
+          "bind": [
+            { "as": "doc_id", "at": ["body", "id"] },
+            { "as": "vhash", "at": ["body", "version_hash"] }
+          ],
+          "expect": [
+            { "at": ["status"], "equals": 201 }
+          ]
+        },
+        {
+          "op": "start_session",
+          "input": {},
+          "inject": [
+            { "key": "document_id", "from": "doc_id" },
+            { "key": "base_version_hash", "from": "vhash" }
+          ],
+          "bind": [
+            { "as": "session_id", "at": ["body", "id"] }
+          ],
+          "expect": [
+            { "at": ["status"], "equals": 201 }
+          ]
+        },
+        {
+          "op": "update_document",
+          "input": { "markdown": "Second draft" },
+          "inject": [
+            { "key": "id", "from": "doc_id" }
+          ],
+          "expect": [
+            { "at": ["status"], "equals": 201 }
+          ]
+        },
+        {
+          "op": "finalize_session",
+          "input": {},
+          "inject": [
+            { "key": "session_id", "from": "session_id" }
+          ],
+          "bind": [
+            { "as": "copy_id", "at": ["body", "conflict_copy_document_id"] }
+          ],
+          "expect": [
+            { "at": ["status"], "equals": 200 }
+          ]
+        },
+        {
+          "op": "get_document",
+          "input": {},
+          "inject": [
+            { "key": "document_id", "from": "copy_id" }
+          ],
+          "expect": [
+            { "at": ["status"], "equals": 200 },
+            { "at": ["body", "current_markdown"], "equals": "Second draft" },
+            { "at": ["body", "source"], "equals": "conflict-copy" }
+          ]
+        },
+        {
+          "op": "get_document",
+          "input": {},
+          "inject": [
+            { "key": "document_id", "from": "doc_id" }
+          ],
+          "expect": [
+            { "at": ["status"], "equals": 200 },
+            { "at": ["body", "current_markdown"], "equals": "Second draft" }
+          ]
+        }
+      ],
+      "must_not_happen": [
+        { "step": 6, "at": ["body", "current_markdown"], "differs_from": "Quiet draft" },
+        { "step": 6, "at": ["body", "source"], "differs_from": "conflict-copy" },
+        { "step": 5, "parent": ["body"], "absent_key": "error" }
+      ]
+    },
+    {
+      "id": "F-8",
+      "scenario": "Repeated finalization on an already finalized session returns 409 without producing a second brief",
+      "evidence": "original_run",
+      "reset": "fresh",
+      "mocks": [
+        { "target": { "service": "local_model" }, "replies": [{ "content": "" }] }
+      ],
+      "steps": [
+        {
+          "op": "create_document",
+          "input": { "markdown": "Quiet draft", "source": "https://draft.example.com" },
+          "bind": [
+            { "as": "doc_id", "at": ["body", "id"] },
+            { "as": "vhash", "at": ["body", "version_hash"] }
+          ],
+          "expect": [
+            { "at": ["status"], "equals": 201 }
+          ]
+        },
+        {
+          "op": "start_session",
+          "input": {},
+          "inject": [
+            { "key": "document_id", "from": "doc_id" },
+            { "key": "base_version_hash", "from": "vhash" }
+          ],
+          "bind": [
+            { "as": "session_id", "at": ["body", "id"] }
+          ],
+          "expect": [
+            { "at": ["status"], "equals": 201 }
+          ]
+        },
+        {
+          "op": "finalize_session",
+          "input": {},
+          "inject": [
+            { "key": "session_id", "from": "session_id" }
+          ],
+          "expect": [
+            { "at": ["status"], "equals": 200 }
+          ]
+        },
+        {
+          "op": "finalize_session",
+          "input": {},
+          "inject": [
+            { "key": "session_id", "from": "session_id" }
+          ],
+          "expect": [
+            { "at": ["status"], "equals": 409 }
+          ]
+        }
+      ],
+      "must_not_happen": [
+        { "step": 4, "parent": ["body"], "absent_key": "brief" }
+      ]
+    },
+    {
+      "id": "F-9",
+      "scenario": "Terminal client transport rejects external remote endpoints and redirects before sending credentials",
+      "evidence": "contract_derived",
+      "applies_when": { "slot": "client", "equals": "terminal" },
+      "operation": "validate_terminal_endpoint",
+      "comparison": "exact_json",
+      "given_input": {
+        "urls": ["https://remote.example.com", "https://api.example.org/v1", "https://untrusted.example.net:8080"]
+      },
+      "expected_output": {
+        "accepted": [false, false, false]
+      },
+      "must_not_happen": [
+        "Sending bearer token to a non-loopback host or following HTTP redirects"
+      ]
+    },
+    {
+      "id": "F-10",
+      "scenario": "Web client origin guard rejects cross-origin remote review requests",
+      "evidence": "contract_derived",
+      "applies_when": { "slot": "client", "equals": "web" },
+      "operation": "validate_web_origin",
+      "comparison": "exact_json",
+      "given_input": {
+        "origins": ["https://remote.example.com", "https://evil.example.org"]
+      },
+      "expected_output": {
+        "accepted": [false, false]
+      },
+      "must_not_happen": [
+        "Accepting cross-origin mutations from non-loopback browser origins"
+      ]
+    }
+  ]
+}
